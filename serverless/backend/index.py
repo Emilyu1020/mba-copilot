@@ -16,7 +16,7 @@ import re
 import string
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 from urllib.parse import urlparse
 
 import fitz  # PyMuPDF
@@ -791,6 +791,7 @@ class ChatRequest(BaseModel):
     history: list[dict[str, Any]] | None = None
     settings: ChatSettings | None = None
     document_ids: list[str] | None = None
+    mode: Literal["ask", "summarize", "compare", "insights"] = "ask"
 
 
 class ChatResponse(BaseModel):
@@ -799,6 +800,96 @@ class ChatResponse(BaseModel):
     answer: str
     sources: list[dict[str, Any]]
     weak_matches: bool = False  # No passage reached the minimum relevance: closest ones sent
+    mode: str = "ask"
+    coverage_note: str = ""
+
+
+MODE_INSTRUCTIONS = {
+    "ask": "Answer the specific question directly, using evidence and document citations.",
+    "summarize": (
+        "Summarize each selected document with its purpose, key ideas, and practical takeaways. "
+        "You have evenly spaced sampled passages, not the complete documents. State this limit. "
+        "Do not claim exhaustive coverage. Cite each key idea. End with what needs closer reading."
+    ),
+    "compare": (
+        "Compare every selected document on the user's requested dimensions. Use sections for "
+        "shared ideas, differences, contradictions, and missing evidence. Attribute both sides "
+        "of each comparison with document citations. Never infer disagreement from silence. "
+        "If one document lacks evidence, explicitly say a comparison cannot be established."
+    ),
+    "insights": (
+        "Connect evidence across the selected documents. Structure each insight as Evidence "
+        "(with citations), Inference (explicitly labelled), and Next question or action. "
+        "Include uncertainty and plausible alternative explanations. Hypotheses are not facts."
+    ),
+}
+
+
+def studio_excerpts(
+    request: ChatRequest, settings: ChatSettings
+) -> tuple[list[dict[str, Any]], bool, str]:
+    """Balance cross-document evidence and sample summaries across each document's length."""
+    documents = list_documents()
+    if request.document_ids is not None:
+        wanted = set(request.document_ids)
+        documents = [d for d in documents if d["id"] in wanted]
+        if wanted != {d["id"] for d in documents}:
+            raise HTTPException(
+                status_code=400,
+                detail="Some selected documents are unavailable. Reload your library.",
+            )
+    if request.mode == "compare" and len(documents) < 2:
+        raise HTTPException(status_code=400, detail="Select at least two documents to compare.")
+    if not documents:
+        raise HTTPException(
+            status_code=400, detail="Upload and select at least one document for this mode."
+        )
+    if len(documents) > 8:
+        raise HTTPException(
+            status_code=400, detail="Select up to eight documents for a focused analysis."
+        )
+    per_doc = max(2, min(4, settings.top_k // len(documents)))
+    excerpts: list[dict[str, Any]] = []
+    weak = False
+    embedding = generate_embedding(request.message) if request.mode != "summarize" else None
+    for doc in documents:
+        if request.mode == "summarize":
+            total = max(1, int(doc["chunks"]))
+            positions = sorted({round(i * (total - 1) / (per_doc - 1)) for i in range(per_doc)})
+            ids = [f"{doc['id']}_chunk_{i}" for i in positions]
+            vectors = get_pinecone_index().fetch(ids=ids).vectors
+            for chunk_id in ids:
+                vector = vectors.get(chunk_id)
+                if vector is not None:
+                    md = vector.metadata or {}
+                    excerpts.append(
+                        {
+                            "id": chunk_id,
+                            "text": md.get("text", ""),
+                            "filename": doc["filename"],
+                            "document_id": doc["id"],
+                            "score": 0.0,
+                            "metadata": {**md, "retrieval_kind": "sampled"},
+                        }
+                    )
+        else:
+            matches = query_similar(
+                cast("list[float]", embedding), top_k=max(8, per_doc), document_ids=[doc["id"]]
+            )
+            picked, doc_weak = pick_excerpts(matches, top_k=per_doc, min_score=settings.min_score)
+            excerpts.extend(picked)
+            weak = weak or doc_weak
+        if not any(c["document_id"] == doc["id"] for c in excerpts):
+            raise HTTPException(
+                status_code=400,
+                detail="A selected document has no readable passages. Re-upload it or adjust the selection.",
+            )
+    note = (
+        "Summary uses evenly spaced excerpts, not every passage."
+        if request.mode == "summarize"
+        else "Evidence is retrieved separately from each selected document; coverage is not exhaustive."
+    )
+    return excerpts, weak, note
 
 
 class DocumentMove(BaseModel):
@@ -829,7 +920,10 @@ async def chat(request: ChatRequest) -> ChatResponse:
         # all of them), so skip retrieval entirely, and tell the model it was their choice.
         nothing_selected = request.document_ids == []
         similar: list[dict[str, Any]] = []
-        if not nothing_selected:
+        coverage_note = ""
+        if request.mode != "ask":
+            context_chunks, weak, coverage_note = studio_excerpts(request, settings)
+        elif not nothing_selected:
             query_embedding = generate_embedding(request.message)
 
             # Retrieve more candidates than we'll use
@@ -839,16 +933,19 @@ async def chat(request: ChatRequest) -> ChatResponse:
                 document_ids=request.document_ids,
             )
 
-        context_chunks, weak = pick_excerpts(
-            similar, top_k=settings.top_k, min_score=settings.min_score
-        )
+        if request.mode == "ask":
+            context_chunks, weak = pick_excerpts(
+                similar, top_k=settings.top_k, min_score=settings.min_score
+            )
 
         answer = generate_answer(
             request.message,
             excerpts=context_chunks,
             history=request.history,
             chat_model=settings.chat_model,
-            system_prompt=settings.system_prompt,
+            system_prompt=settings.system_prompt
+            + "\n\nKnowledge Studio mode: "
+            + MODE_INSTRUCTIONS[request.mode],
             weak_matches=weak,
             nothing_selected=nothing_selected,
         )
@@ -865,7 +962,13 @@ async def chat(request: ChatRequest) -> ChatResponse:
             for c in context_chunks
         ]
 
-        return ChatResponse(answer=answer, sources=sources, weak_matches=weak)
+        return ChatResponse(
+            answer=answer,
+            sources=sources,
+            weak_matches=weak,
+            mode=request.mode,
+            coverage_note=coverage_note,
+        )
 
     except HTTPException:
         raise

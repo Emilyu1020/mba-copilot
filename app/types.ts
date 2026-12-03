@@ -1,10 +1,14 @@
 // Types for MBA Copilot
 
+export type StudioMode = 'ask' | 'summarize' | 'compare' | 'insights';
+
 export interface Message {
   role: 'user' | 'assistant';
   content: string;
   sources?: Source[];
   weakMatches?: boolean; // No passage reached the minimum relevance: sources are the closest ones
+  mode?: StudioMode;
+  coverageNote?: string;
 }
 
 export interface Source {
@@ -12,6 +16,7 @@ export interface Source {
   score: number;
   filename: string;
   document_id: string;
+  metadata?: { retrieval_kind?: string; chunk_index?: number };
 }
 
 export interface Document {
@@ -32,6 +37,8 @@ export interface ChatResponse {
   answer: string;
   sources: Source[];
   weak_matches?: boolean;
+  mode?: StudioMode;
+  coverage_note?: string;
 }
 
 export interface UploadResponse {

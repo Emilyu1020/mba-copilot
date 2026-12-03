@@ -6,8 +6,8 @@ import SessionProvider from './components/SessionProvider';
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 
 export const metadata: Metadata = {
-  title: 'MBA Copilot',
-  description: 'Your personal AI assistant for MBA coursework',
+  title: 'Knowledge Studio | Personal Knowledge Copilot',
+  description: 'Ask, summarize, compare, and discover insights with evidence from your personal knowledge library.',
 };
 
 export default function RootLayout({

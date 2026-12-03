@@ -29,6 +29,7 @@ import type {
   ExtractResponse,
   Message,
   UploadResponse,
+  StudioMode,
 } from './types';
 import { DEFAULT_SETTINGS } from './types';
 import { summarizeUploads } from '@/lib/upload-summary';
@@ -57,6 +58,13 @@ import {
 // under Vercel's 4.5MB body limit, and each request finishes well under the
 // 60s function cap — so large documents index across many short calls.
 const EMBED_BATCH_SIZE = 25;
+
+const MODES: { id: StudioMode; label: string; description: string; prompt: string }[] = [
+  { id: 'ask', label: 'Ask', description: 'Find answers with evidence', prompt: 'What are the key ideas in my selected documents?' },
+  { id: 'summarize', label: 'Summarize', description: 'Turn reading into takeaways', prompt: 'Summarize the main ideas and practical takeaways in each selected document.' },
+  { id: 'compare', label: 'Compare', description: 'See agreements and differences', prompt: 'Compare the selected documents: shared ideas, differences, contradictions, and missing evidence.' },
+  { id: 'insights', label: 'Generate Insights', description: 'Connect ideas across sources', prompt: 'Generate actionable insights from the selected documents. Separate evidence from inference and include uncertainties.' },
+];
 
 /**
  * Embed and store an extracted document one batch at a time.
@@ -118,6 +126,7 @@ function writeStoredList(key: string, list: string[]): void {
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
+  const [mode, setMode] = useState<StudioMode>('ask');
   const [isLoading, setIsLoading] = useState(false);
   const [documents, setDocuments] = useState<Document[]>([]);
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
@@ -256,10 +265,14 @@ export default function Home() {
     // hasn't loaded, so the ticks can't be honoured yet (see lib/selection.ts).
     const scope = retrievalScope(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
     if (scope === null) return;
+    if (mode !== 'ask' && selectedDocIds.length < (mode === 'compare' ? 2 : 1)) {
+      setError(mode === 'compare' ? 'Select at least two documents to compare.' : 'Upload and select a document first.');
+      return;
+    }
 
     const userMessage = input.trim();
     setInput('');
-    setMessages((prev) => [...prev, { role: 'user', content: userMessage }]);
+    setMessages((prev) => [...prev, { role: 'user', content: userMessage, mode }]);
     setIsLoading(true);
     setError(null);
 
@@ -269,6 +282,7 @@ export default function Home() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: userMessage,
+          mode,
           history: messages.map(({ role, content }) => ({ role, content })), // Only send role and content, not sources
           settings: settings,
           document_ids: scope,
@@ -288,6 +302,8 @@ export default function Home() {
           content: data.answer,
           sources: data.sources,
           weakMatches: data.weak_matches,
+          mode: data.mode,
+          coverageNote: data.coverage_note,
         },
       ]);
     } catch (err) {
@@ -659,12 +675,12 @@ export default function Home() {
     }
   };
 
-  const suggestedQuestions = [
+  const suggestedQuestions = mode === 'ask' ? [
     'What are the key concepts in my uploaded materials?',
-    'Summarize the main points from my documents',
+    'Which claims have the strongest supporting evidence?',
     'Help me understand the frameworks discussed',
-    'What are the practical applications mentioned?',
-  ];
+    'What do these documents not tell us?',
+  ] : [MODES.find((item) => item.id === mode)!.prompt];
 
   const searchScope = scopeLabel(selectedDocIds, documents.map((d) => d.id), documentsLoaded);
 
@@ -756,7 +772,7 @@ export default function Home() {
         >
           <div className="p-4 border-b border-slate-200">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="font-semibold text-slate-800">Documents</h2>
+              <h2 className="font-semibold text-slate-800">Your knowledge library</h2>
               <button
                 onClick={() => setSidebarOpen(false)}
                 className="p-1 hover:bg-slate-100 rounded lg:hidden"
@@ -864,7 +880,7 @@ export default function Home() {
               <Menu className="w-5 h-5 text-slate-600" />
             </button>
             <div className="flex-1">
-              <h1 className="text-xl font-semibold text-slate-800">MBA Copilot</h1>
+              <h1 className="text-xl font-semibold text-slate-800">Knowledge Studio</h1>
               <div className="flex items-center gap-3">
                 <p className="text-sm text-slate-500 hidden sm:block">
                   Searching {searchScope}
@@ -915,17 +931,26 @@ export default function Home() {
             </button>
           </header>
 
+          <nav aria-label="Analysis mode" className="studio-modes">
+            {MODES.map((item) => <button key={item.id} type="button" aria-pressed={mode === item.id}
+              disabled={isLoading} onClick={() => { setMode(item.id); setInput(''); }}
+              className={mode === item.id ? 'studio-mode active' : 'studio-mode'}>
+              <span>{item.label}</span><small>{item.description}</small>
+            </button>)}
+          </nav>
+          <p className="px-6 py-2 text-sm text-slate-500">{selectedDocIds.length} selected · Answers grounded in your library{mode === 'compare' ? ' · Select 2–8 documents' : ''}</p>
+
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="studio-workspace flex-1 overflow-y-auto p-4 sm:p-6">
             {messages.length === 0 ? (
               <div className="max-w-2xl mx-auto text-center py-8 sm:py-12">
                 <Sparkles className="w-12 h-12 mx-auto mb-4 text-columbia-500" />
                 <h2 className="text-2xl font-semibold text-slate-800 mb-2">
-                  Welcome to MBA Copilot
+                  Your documents. Connected knowledge.
                 </h2>
                 <p className="text-slate-600 mb-8">
-                  Upload your course materials and ask questions. I&apos;ll help you understand
-                  concepts, summarize readings, and prepare for discussions.
+                  A personal space to ask better questions, connect ideas, and turn your
+                  reading into understanding. Every mode keeps the evidence close.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {suggestedQuestions.map((q, i) => (
@@ -958,8 +983,10 @@ export default function Home() {
                           msg.role === 'user' ? 'text-white' : 'text-slate-700'
                         }`}
                       >
+                        {msg.mode && <p className="text-xs font-semibold uppercase tracking-wide mb-2 opacity-70">{MODES.find((item) => item.id === msg.mode)?.label}</p>}
                         <ReactMarkdown>{msg.content}</ReactMarkdown>
                       </div>
+                      {msg.coverageNote && <p className="mt-3 text-sm text-slate-500">{msg.coverageNote}</p>}
                       {msg.sources && msg.sources.length > 0 && (
                         <div className="mt-4 pt-4 border-t border-slate-200">
                           <button
@@ -976,8 +1003,8 @@ export default function Home() {
                           </button>
                           {msg.weakMatches && (
                             <p className="mt-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                              No passage reached your Minimum Relevance setting, so these are the closest
-                              matches. Your documents may not answer this question.
+                              Some retrieved evidence is below your Minimum Relevance setting.
+                              Check these passages carefully; they may not answer your question.
                             </p>
                           )}
                           {expandedSources.has(i) && (
@@ -995,7 +1022,7 @@ export default function Home() {
                                       </span>
                                     </div>
                                     <span className="text-xs font-bold text-columbia-600 bg-columbia-100 px-2 py-0.5 rounded-full">
-                                      {Math.round(source.score * 100)}%
+                                      {source.metadata?.retrieval_kind === 'sampled' ? 'Sampled passage' : `${Math.round(source.score * 100)}% similarity`}
                                     </span>
                                   </div>
                                   {source.text && (
@@ -1032,6 +1059,7 @@ export default function Home() {
           <div className="border-t border-slate-200 bg-white p-4">
             <form onSubmit={handleSubmit} className="max-w-3xl mx-auto flex gap-3">
               <input
+                aria-label="Your question or analysis request"
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
