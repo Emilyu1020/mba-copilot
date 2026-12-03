@@ -47,7 +47,7 @@ def run(output: Path) -> None:
     report = {
         "executed_at": datetime.now(timezone.utc).isoformat(),
         "model": "gpt-4o-mini",
-        "baseline": "Same API model, same question, no uploaded context; not ChatGPT web",
+        "baseline": "Same API model, same question, same system prompt, same temperature and output limit, no uploaded context; not ChatGPT web",
         "documents": docs,
         "comparisons": [],
         "modes": [],
@@ -62,24 +62,20 @@ def run(output: Path) -> None:
         result = asyncio.run(b.chat(b.ChatRequest(message=question, document_ids=course)))
         rag_seconds = round(time.monotonic() - started, 2)
         started = time.monotonic()
-        baseline = b.get_openai().chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "Answer accurately and concisely. If you lack the referenced course materials, acknowledge uncertainty. Do not invent course-specific details.",
-                },
-                {"role": "user", "content": question},
-            ],
-            temperature=0.3,
-            max_tokens=1000,
+        baseline = b.generate_answer(
+            question,
+            [],
+            system_prompt=b.DEFAULT_SYSTEM_PROMPT
+            + "\n\nKnowledge Studio mode: "
+            + b.MODE_INSTRUCTIONS["ask"],
+            nothing_selected=True,
         )
         report["comparisons"].append(
             {
                 "id": name,
                 "question": question,
                 "rag": result.model_dump(),
-                "baseline": baseline.choices[0].message.content,
+                "baseline": baseline,
                 "rag_seconds": rag_seconds,
                 "baseline_seconds": round(time.monotonic() - started, 2),
             }

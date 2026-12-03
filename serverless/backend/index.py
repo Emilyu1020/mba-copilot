@@ -235,15 +235,17 @@ def _extract_pdf_text_best_fidelity(content: bytes) -> str:
     """Extract text from PDF with best fidelity using block coordinates.
 
     - get_text("blocks") -> includes bounding boxes
-    - sort blocks by y then x with a small y tolerance to keep lines aligned
-    - preserve page boundaries
+    - preserve authored block order on landscape slides (keeps diagram cards together)
+    - sort portrait blocks by y then x
+    - label page boundaries so retrieved evidence is traceable
     """
     doc = fitz.open(stream=content, filetype="pdf")
     try:
         pages_out: list[str] = []
         y_tol = 3.0  # points
 
-        for page in doc:
+        for page_index in range(len(doc)):
+            page = doc[page_index]
             blocks: Any = page.get_text("blocks")
             clean_blocks: list[Any] = []
 
@@ -256,11 +258,12 @@ def _extract_pdf_text_best_fidelity(content: bytes) -> str:
                 ):
                     clean_blocks.append(b)
 
-            clean_blocks.sort(key=lambda b: (round(float(b[1]) / y_tol), float(b[0])))
+            if page.rect.width <= page.rect.height:
+                clean_blocks.sort(key=lambda b: (round(float(b[1]) / y_tol), float(b[0])))
 
             page_text = "\n".join(str(b[4]).rstrip() for b in clean_blocks).strip()
             if page_text:
-                pages_out.append(page_text)
+                pages_out.append(f"[PDF page {page_index + 1}]\n{page_text}")
 
         return "\n\n".join(pages_out).strip()
     finally:
@@ -809,13 +812,15 @@ MODE_INSTRUCTIONS = {
     "summarize": (
         "Summarize each selected document with its purpose, key ideas, and practical takeaways. "
         "You have evenly spaced sampled passages, not the complete documents. State this limit. "
+        "Group all passages with the same filename into exactly one document summary. "
         "Do not claim exhaustive coverage. Cite each key idea. End with what needs closer reading."
     ),
     "compare": (
         "Compare every selected document on the user's requested dimensions. Use sections for "
         "shared ideas, differences, contradictions, and missing evidence. Attribute both sides "
         "of each comparison with document citations. Never infer disagreement from silence. "
-        "If one document lacks evidence, explicitly say a comparison cannot be established."
+        "If evidence is missing, say it was not found in the retrieved excerpts; never claim "
+        "the complete document omits a topic. Explicitly say when a comparison cannot be established."
     ),
     "insights": (
         "Connect evidence across the selected documents. Structure each insight as Evidence "
